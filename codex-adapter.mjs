@@ -13,6 +13,31 @@ export function legacyWorkStatus(text) {
   return states.has(text) ? { state: states.get(text), task: text } : undefined;
 }
 
+export function codexProgressHandler(publish) {
+  const phases = new Set(['thinking', 'working', 'result', 'waiting']);
+  let clearTimer;
+  return (method, body) => {
+    if (method !== 'POST') return { kind: 'json', status: 405, obj: { ok: false } };
+    let update;
+    try { update = JSON.parse(body); } catch { /* malformed input */ }
+    if (!phases.has(update?.state) || typeof update.task !== 'string' ||
+        typeof update.ended !== 'boolean') {
+      return { kind: 'json', status: 400, obj: { ok: false } };
+    }
+
+    publish({
+      state: update.state,
+      task: Array.from(update.task).slice(0, 144).join(''),
+      ended: update.ended,
+    });
+    clearTimeout(clearTimer);
+    clearTimer = setTimeout(() => publish({ state: null, task: null }),
+      update.ended ? 10_000 : 3_600_000);
+    clearTimer.unref();
+    return { kind: 'json', status: 200, obj: { ok: true } };
+  };
+}
+
 export function installCodex(context) {
   const cwd = join(process.env.DSH_HOME, 'codex-chat');
   mkdirSync(cwd, { recursive: true });

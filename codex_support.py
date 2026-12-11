@@ -60,11 +60,18 @@ def prepare(package):
     text = original.decode('utf-8')
     if text.startswith('#!'):
         text = text.partition('\n')[2]
-    text = 'import { installCodex, protectBrowserOrigins, legacyWorkStatus } from "./codex-adapter.mjs";\n' + text
+    text = ('import { installCodex, protectBrowserOrigins, legacyWorkStatus, codexProgressHandler } '
+            'from "./codex-adapter.mjs";\n') + text
     text = replace_once(text, 'const defaultHelperMain = resolve(packageRoot, "runtime", "electron-helper", "main.js");',
                         'const defaultHelperMain = resolve(packageRoot, "runtime", "codex-helper", "main.js");')
     text = replace_once(text, '\tapply(context.ctx);',
                         '\tcontext.ctx.codexPet = installCodex(context);\n\tapply(context.ctx);\n\tprotectBrowserOrigins(routes, server.port);')
+    text = replace_once(text, '\tconst handlePetRoute = async (rawUrl, method, body) => {',
+                        '\tconst progress = codexProgressHandler(update => state.writeSection("workStatus", update));\n'
+                        '\tconst handlePetRoute = async (rawUrl, method, body) => {')
+    text = replace_once(text, '\t\tconst rest = decodeURIComponent(url.pathname.slice(ROUTE_PREFIX.length + 1));',
+                        '\t\tconst rest = decodeURIComponent(url.pathname.slice(ROUTE_PREFIX.length + 1));\n'
+                        '\t\tif (rest === "codex-progress") return progress(method, body);')
     anchor = '\t\t\tconst result = await queryBalance(\n\t\t\t\tsel.provider,'
     quota = '''			if (sel.provider === "codex") {
 				const quota = await ctx.codexPet.quota();
@@ -95,12 +102,15 @@ def prepare(package):
     target.write_text(text, encoding='utf-8')
     for name in ['codex-client.mjs', 'codex-adapter.mjs']:
         shutil.copy2(ROOT / name, package / 'lib' / name)
-    # Keep upstream UI intact; customize only the derived desktop helper's labels.
+    # Apply desktop changes to a derived copy of the upstream renderer.
     helper = package / 'runtime/codex-helper'
     shutil.copytree(package / 'runtime/electron-helper', helper, dirs_exist_ok=True)
     sprite = helper / 'sprite.js'
     ui = sprite.read_text(encoding='utf-8')
     ui = replace_once(ui, "label: '查看余额'", "label: 'Codex 额度'")
+    ui = replace_once(ui, '      line.textContent = this.workText;',
+                      '      line.style.whiteSpace = "pre-line";\n'
+                      '      line.textContent = this.workText;')
     ui = replace_once(ui, "{ label: '重载配置', action: 'reload' },",
                       "{ label: '重载配置', action: 'reload' },\n      { label: '退出桌宠', action: 'quit-pet' },")
     ui = replace_once(ui, "    if (leaf.action === 'reload') {", """    if (leaf.action === 'quit-pet') {
@@ -111,8 +121,28 @@ def prepare(package):
     }
     if (leaf.action === 'reload') {""")
     sprite.write_text(ui, encoding='utf-8')
+    events = helper / 'events.js'
+    ui = events.read_text(encoding='utf-8')
+    ui = replace_once(ui, '  const stateChanged = this.prevWorkState !== state;\n  this.prevWorkState = state;',
+                      '  const ended = !!snapshot?.ended;\n'
+                      '  if (ended) this.workState = null;\n'
+                      '  const phase = ended ? "ended" : state;\n'
+                      '  const stateChanged = this.prevWorkState !== phase;\n'
+                      '  this.prevWorkState = phase;')
+    ui = replace_once(ui, "const terminal = state === 'success' || state === 'error';",
+                      "const terminal = ended || state === 'success' || state === 'error';")
+    ui = replace_once(ui, '  this.stopMove();\n  // 气泡文本：任务详情',
+                      '  // 气泡文本：任务详情')
+    ui = replace_once(ui, '  this.renderBubble();\n  // 循环语义',
+                      '  this.renderBubble();\n'
+                      '  if (!stateChanged) return;\n'
+                      '  this.stopMove();\n'
+                      '  // 循环语义')
+    events.write_text(ui, encoding='utf-8')
     shared = helper / 'shared-core.js'
     ui = shared.read_text(encoding='utf-8')
+    ui = replace_once(ui, 'task: typeof r.task === "string" ? r.task : null',
+                      'task: typeof r.task === "string" ? r.task : null,\n\t\tended: r.ended === true')
     ui = replace_once(ui, '\t\t\titem.className = "dsh-pet-menu-item";',
                       '\t\t\titem.className = "dsh-pet-menu-item";\n'
                       '\t\t\tif (node.action === "quit-pet") {\n'
